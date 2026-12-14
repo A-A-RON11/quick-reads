@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Quick Reads">
+<title>Quick Reads</title>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Literata:opsz,wght@7..72,500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#e9eef6;--card:#fff;--ink:#14213d;--soft:#55627d;--mark:#c4145a;--line:#c5cfe0}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1730;--card:#19233f;--ink:#eef2fb;--soft:#a5b1cc;--mark:#ff6fa5;--line:#34416a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px 'Atkinson Hyperlegible',Verdana,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:860px;margin:auto;padding:16px}
+h1{font-size:1.5rem;margin:4px 0 14px}
+input,select,button,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--mark);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row>input[type=search],select{flex:1;min-width:0}
+#results button{display:block;width:100%;text-align:left;margin:4px 0}
+#stage{background:var(--card);border-radius:16px;height:42vh;min-height:220px;display:flex;align-items:center;position:relative;overflow:hidden;margin:12px 0;cursor:pointer}
+#stage:before,#stage:after{content:"";position:absolute;left:40%;width:2px;height:14%;background:var(--line)}
+#stage:before{top:0}#stage:after{bottom:0}
+#word{font:500 64px 'Literata',Georgia,serif;white-space:pre;position:absolute;left:40%}
+#word b{font-weight:500;color:var(--mark)}
+#play{background:var(--ink);color:var(--bg);min-width:110px;font-weight:700}
+label{display:grid;gap:4px;flex:1;min-width:220px;color:var(--soft)}
+input[type=range]{width:100%;accent-color:var(--mark);padding:0;border:0;background:none}
+textarea{width:100%;height:110px}
+#status{color:var(--soft);min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+<h1>Quick Reads</h1>
+<form id="search" class="row">
+<input type="search" id="q" placeholder="Search a book, story or poem" aria-label="Search a book" required>
+<button>Search</button>
+</form>
+<div id="results"></div>
+<details><summary>Read your own text</summary>
+<textarea id="own" aria-label="Your text" placeholder="Paste text here"></textarea>
+<div class="row"><button id="useOwn">Read pasted text</button><input type="file" id="file" accept=".txt,text/plain" aria-label="Open a text file"></div>
+</details>
+<p id="status" role="status">Search for a classic to begin.</p>
+<div class="row"><select id="chapters" aria-label="Chapter" hidden></select></div>
+<div id="stage" title="Tap to play or pause"><span id="word">Ready?</span></div>
+<input type="range" id="pos" min="0" max="0" value="0" aria-label="Position in text">
+<div class="row">
+<button id="back">Back 10</button><button id="play">Play</button><button id="fwd">Forward 10</button><button id="full">Full screen</button>
+</div>
+<div class="row">
+<label><span>Speed: <output id="wpmOut"></output> words per minute</span><input type="range" id="wpm" min="100" max="900" step="10" value="250"></label>
+<label><span>Font size: <output id="sizeOut"></output> px</span><input type="range" id="size" min="24" max="160" value="64"></label>
+<label><span>Pause at punctuation: <output id="pauseOut"></output></span><input type="range" id="pause" min="0" max="3" step="0.25" value="1"></label>
+<label><span>Extra time on long words: <output id="longOut"></output></span><input type="range" id="long" min="0" max="2" step="0.25" value="0.5"></label>
+</div>
+<p style="color:var(--soft)">Keys: Space plays or pauses, left and right skip, up and down change speed.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id), API='https://en.wikisource.org/w/api.php?format=json&origin=*&';
+let words=[],i=0,timer=null,book='',chapters=[],ch=0,ramp=0,req=0;
+const save=(k,v)=>{try{localStorage.setItem('qr-'+k,v)}catch(e){}};
+const load=k=>{try{return localStorage.getItem('qr-'+k)}catch(e){return null}};
+const say=t=>$('status').textContent=t;
+
+function show(){
+  const w=words[i]||'Ready?', n=w.length, p=n<2?0:n<6?1:n<10?2:n<14?3:4;
+  const el=$('word'), b=document.createElement('b');
+  b.textContent=w[p];
+  el.replaceChildren(w.slice(0,p),b,w.slice(p+1));
+  el.style.fontSize=$('size').value+'px';
+  // keep the highlighted letter at 40% and shrink words that would overflow
+  const fit=()=>{const r=b.getBoundingClientRect(),a=el.getBoundingClientRect();return{l:r.left-a.left+r.width/2,r:a.right-r.left-r.width/2}};
+  let m=fit();const W=$('stage').clientWidth;
+  const s=Math.min(1,(W*.4-8)/m.l,(W*.6-8)/m.r);
+  if(s<1){el.style.fontSize=$('size').value*s+'px';m=fit()}
+  el.style.transform=`translateX(${-m.l}px)`;
+  $('pos').value=i;
+  if(words.length)say(`${book}: word ${i+1} of ${words.length}, about ${Math.ceil((words.length-i)/$('wpm').value)} min left`);
+}
+function delay(){
+  const w=words[i];let d=1;
+  if(/[.!?]["'”’)]*$/.test(w))d+=+$('pause').value;
+  else if(/[,;:—]["'”’)]*$/.test(w))d+=$('pause').value/2;
+  if(w.length>8)d+=+$('long').value;
+  const warm=1+Math.max(0,8-ramp++)/8; // ease in over the first 8 words
+  return 60000/$('wpm').value*d*warm;
+}
+function stop(){clearTimeout(timer);timer=null;$('play').textContent='Play';save('at:'+book,ch+','+i)}
+function tick(){
+  show();
+  timer=setTimeout(()=>{
+    if(i<words.length-1){i++;tick()}
+    else if(ch<chapters.length-1)openChapter(ch+1,0,true);
+    else{stop();say('Finished '+book)}
+  },delay());
+}
+function toggle(){
+  if(timer)return stop();
+  if(!words.length)return say('Search for a book or paste some text first.');
+  if(i>=words.length-1)i=0;
+  ramp=0;$('play').textContent='Pause';tick();
+}
+function jump(n){if(!words.length)return;i=Math.max(0,Math.min(words.length-1,n));show();if(!timer)save('at:'+book,ch+','+i)}
+function setText(t,at=0){
+  words=t.replace(/—/g,'— ').split(/\s+/).filter(Boolean);
+  $('pos').max=Math.max(0,words.length-1);
+  i=Math.min(at,Math.max(0,words.length-1));show();
+}
+
+$('search').onsubmit=async e=>{
+  e.preventDefault();say('Searching…');$('results').replaceChildren();
+  try{
+    const d=await(await fetch(API+'action=query&list=search&srnamespace=0&srlimit=10&srsearch='+encodeURIComponent($('q').value))).json();
+    for(const r of d.query.search){
+      const b=document.createElement('button');b.textContent=r.title;
+      b.onclick=()=>openBook(r.title);$('results').append(b);
+    }
+    say(d.query.search.length?'Pick a title. Some are different editions of the same work.':'No matches. Try the title alone, or paste your own text.');
+  }catch(e){say('Search couldn’t connect. Check your internet, or paste your own text.')}
+};
+async function getPage(title){
+  const d=await(await fetch(API+'action=parse&prop=text&redirects=1&page='+encodeURIComponent(title))).json();
+  const doc=new DOMParser().parseFromString(d.parse.text['*'],'text/html');
+  const links=[...new Set([...doc.querySelectorAll('a[href^="/wiki/"]')]
+    .map(a=>decodeURIComponent(a.getAttribute('href').slice(6).split('#')[0]).replace(/_/g,' '))
+    .filter(t=>t.startsWith(d.parse.title+'/')))];
+  doc.querySelectorAll('style,.ws-noexport,.noprint,.ws-header,#headerContainer,.licenseContainer,.licensetpl,.pagenum,.ws-pagenum,sup.reference,.references,.mw-editsection').forEach(x=>x.remove());
+  doc.querySelectorAll('p,div,br,li,dd,td,h2,h3').forEach(x=>x.after(' '));
+  return{title:d.parse.title,links,text:doc.body.textContent.trim()};
+}
+async function openBook(title){
+  stop();say('Opening…');
+  try{
+    const p=await getPage(title);
+    book=p.title;chapters=p.links;$('results').replaceChildren();
+    const [c,w]=(load('at:'+book)||'0,0').split(',').map(Number);
+    $('chapters').hidden=!chapters.length;
+    $('chapters').replaceChildren(...chapters.map((t,n)=>new Option(t.slice(book.length+1),n)));
+    if(chapters.length)await openChapter(c,w);else{ch=0;setText(p.text,w)}
+  }catch(e){say('That title couldn’t be opened. Try another result.')}
+}
+async function openChapter(n,at=0,play=false){
+  stop();say('Loading chapter…');const mine=++req;
+  try{
+    const p=await getPage(chapters[n]);
+    if(mine!==req)return;
+    ch=n;$('chapters').value=n;setText(p.text,at);
+    if(play)toggle();
+  }catch(e){say('That chapter couldn’t load. Choose it again to retry.')}
+}
+function own(t,name){
+  if(!t.trim())return say('Paste or open some text first.');
+  stop();req++;book=name;chapters=[];ch=0;$('chapters').hidden=true;
+  setText(t,+(load('at:'+name)||'0,0').split(',')[1]);
+}
+$('useOwn').onclick=()=>own($('own').value,'Pasted: '+$('own').value.slice(0,30));
+$('file').onchange=async e=>{const f=e.target.files[0];if(f)own(await f.text(),f.name)};
+$('chapters').onchange=e=>openChapter(+e.target.value);
+$('play').onclick=$('stage').onclick=toggle;
+$('back').onclick=()=>jump(i-10);
+$('fwd').onclick=()=>jump(i+10);
+$('pos').oninput=e=>jump(+e.target.value);
+$('full').onclick=()=>{const s=$('stage');document.fullscreenElement?document.exitFullscreen():s.requestFullscreen?s.requestFullscreen():say('Full screen isn’t available on this device.')};
+for(const id of ['wpm','size','pause','long']){
+  const el=$(id);el.value=load(id)??el.value;
+  const up=()=>{$(id+'Out').value=el.value+(id==='pause'||id==='long'?'×':'');save(id,el.value)};
+  el.oninput=()=>{up();show()};up();
+}
+document.onkeydown=e=>{
+  if(/INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY/.test(e.target.tagName))return;
+  const k={' ':toggle,ArrowLeft:()=>jump(i-10),ArrowRight:()=>jump(i+10),
+    ArrowUp:()=>{$('wpm').value=+$('wpm').value+10;$('wpm').oninput()},
+    ArrowDown:()=>{$('wpm').value-=10;$('wpm').oninput()}}[e.key];
+  if(k){e.preventDefault();k()}
+};
+addEventListener('resize',show);
+document.fonts.ready.then(show);
+</script>
+</body>
+</html>
